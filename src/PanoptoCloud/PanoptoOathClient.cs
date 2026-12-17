@@ -32,7 +32,10 @@ namespace PepperDash.Essentials.PanoptoCloud
             var request = new HttpsClientRequest
             {
                 RequestType = RequestType.Post,
-                ContentString = string.Format("Grant_type=password&Username={0}&Password={1}&Scope=api", username, password),
+                // Escaped, so a password containing & + = or a space is sent as itself; it used to
+                // be pasted in as-is, and the token request failed.
+                ContentString = string.Format("Grant_type=password&Username={0}&Password={1}&Scope=api",
+                    Uri.EscapeDataString(username ?? string.Empty), Uri.EscapeDataString(password ?? string.Empty)),
             };
 
             request.Url.Parse(url);
