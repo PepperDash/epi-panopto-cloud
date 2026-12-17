@@ -449,7 +449,11 @@ namespace PepperDash.Essentials.PanoptoCloud
             var request = GetDefaultRequestWithAuthHeaders(url, _token, RequestType.Put);
             var body = new
             {
-                EndTime = _currentRecordingEndTime.AddMinutes(minutes)
+                // Convert to UTC here, as StartRecording and StopRecording already send UTC.
+                // _currentRecordingEndTime is local time; left local, the serializer converts
+                // it with the wrong offset on 4-series processors (-04:00 for EST in December),
+                // so Extend moved the end time back 45 minutes instead of forward 15.
+                EndTime = _currentRecordingEndTime.ToUniversalTime().AddMinutes(minutes)
             };
 
             request.ContentString = JsonConvert.SerializeObject(body);
