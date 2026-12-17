@@ -53,6 +53,11 @@ namespace PepperDash.Essentials.PanoptoCloud
         public readonly BoolFeedback NextRecordingExists;
         public readonly HttpsClient Client;
 
+        // The recorder poll, the recording poll and bridge commands all run on different
+        // threads, but share one HttpsClient, which handles one request at a time: a second
+        // Dispatch while one is in flight returns null. Send() makes them take turns.
+        private readonly object _clientLock = new object();
+
         static PanoptoCloudController()
         {
             CrestronConsole.AddNewConsoleCommand(
@@ -366,8 +371,7 @@ namespace PepperDash.Essentials.PanoptoCloud
 
                 try
                 {
-                    Client.PeerVerification = false;
-                    var result = Client.Dispatch(request);
+                    var result = Send(request);
                     ProcessCurrentRecording(result);
                 }
                 catch (Exception ex)
@@ -405,8 +409,7 @@ namespace PepperDash.Essentials.PanoptoCloud
 
                 try
                 {
-                    Client.PeerVerification = false;
-                    var result = Client.Dispatch(request);
+                    var result = Send(request);
                     ProcessCurrentRecording(result);
                 }
                 catch (Exception ex)
@@ -462,8 +465,7 @@ namespace PepperDash.Essentials.PanoptoCloud
             Debug.Console(1, this, "Attempting to extend recording:{0} {1}", request.Url.Url, request.ContentString);
                 try
                 {
-                    Client.PeerVerification = false;
-                    var result = Client.Dispatch(request);
+                    var result = Send(request);
                     ProcessCurrentRecording(result);
                 }
                 catch (Exception ex)
@@ -493,35 +495,74 @@ namespace PepperDash.Essentials.PanoptoCloud
 
             try
             {
-                Client.PeerVerification = false;
-                var result = Client.Dispatch(request);
-                if (result != null)
-                {
-                    ProcessCurrentRecording(result);
-                }
+                var result = Send(request);
+                ProcessCurrentRecording(result);
             }
             catch (Exception ex)
             {
                 Debug.Console(1, this, "Error polling recording {0}", ex.Message);
+                _recordingTimer.Reset(5000);
             }
             
         }
 
-        public void ProcessCurrentRecording(HttpsClientResponse response)
+        /// <summary>
+        /// The status code and body of a reply, read while the client was still ours.
+        /// </summary>
+        public class PanoptoReply
         {
+            public int Code { get; set; }
+            public string Content { get; set; }
+        }
+
+        private PanoptoReply Send(HttpsClientRequest request)
+        {
+            lock (_clientLock)
+            {
+                Client.PeerVerification = false;
+                var response = Client.Dispatch(request);
+
+                // Read the reply before letting go of the client: the next request to run
+                // on it resets the response, and a body read after that comes back empty.
+                return response == null
+                    ? null
+                    : new PanoptoReply { Code = response.Code, Content = response.ContentString };
+            }
+        }
+
+        public void ProcessCurrentRecording(PanoptoReply response)
+        {
+            if (response == null)
+            {
+                // Keep polling: this timer is only restarted from here, so returning
+                // without a reset stopped recording updates for good.
+                Debug.Console(1, this, "Error processing recording... no response");
+                _recordingTimer.Reset(5000);
+                return;
+            }
+
             if (response.Code != 200)
             {
-                Debug.Console(1, this, "Error processing recording... Code:{0}\r{1}", response.Code, response.ContentString);
+                Debug.Console(1, this, "Error processing recording... Code:{0}\r{1}", response.Code, response.Content);
                 _recordingTimer.Reset(5000);
             }
             else
             {
-                using (var stream = new StreamReader(response.ContentStream))
                 {
-                    var reader = new JsonTextReader(stream);
-                    var serializer = new JsonSerializer();
+                    // An empty or unexpected reply is logged as it came, rather than throwing
+                    // here and losing the recording's id.
+                    var content = response.Content;
+                    var currentRecording = String.IsNullOrEmpty(content)
+                        ? null
+                        : JsonConvert.DeserializeObject<ScheduledRecording>(content);
 
-                    var currentRecording = serializer.Deserialize<ScheduledRecording>(reader);
+                    if (currentRecording == null)
+                    {
+                        Debug.Console(1, this, "Error processing recording... Code:{0}, no recording in reply:\r{1}", response.Code, content);
+                        _recordingTimer.Reset(5000);
+                        return;
+                    }
+
                     Debug.Console(2, this, "Processing recording...\r{0}", JsonConvert.SerializeObject(currentRecording, Formatting.Indented));
                     Debug.Console(2, this, "Start time:{0}", currentRecording.StartTime.ToShortTimeString());
                     Debug.Console(2, this, "End time:{0}", currentRecording.EndTime.ToShortTimeString());
@@ -563,9 +604,8 @@ namespace PepperDash.Essentials.PanoptoCloud
  
                 try
                 {
-                    Client.PeerVerification = false;
                     var request = GetDefaultRequestWithAuthHeaders(fullUrl, token, RequestType.Get);
-                    var response = Client.Dispatch(request);
+                    var response = Send(request);
 
                     if (response != null)
                     {
@@ -589,22 +629,26 @@ namespace PepperDash.Essentials.PanoptoCloud
             
         }
 
-        public static RecoderInfo ParseRecordingInfo(string name, HttpsClientResponse response)
+        public static RecoderInfo ParseRecordingInfo(string name, PanoptoReply response)
         {
             if (response == null)
             {
                 Debug.Console(2, "Error repsonse is null");
                 return new RecoderInfo();
             }
-            using (var stream = new StreamReader(response.ContentStream))
-            {
-                var reader = new JsonTextReader(stream);
-                var serializer = new JsonSerializer();
 
-                var results = serializer.Deserialize<RemoteRecoderSearchResult>(reader);
-                return results.Results.FirstOrDefault(r => r.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) ??
-                       new RecoderInfo();
+            var results = String.IsNullOrEmpty(response.Content)
+                ? null
+                : JsonConvert.DeserializeObject<RemoteRecoderSearchResult>(response.Content);
+
+            if (results == null || results.Results == null)
+            {
+                Debug.Console(1, "Error searching for recorder... Code:{0}, no results in reply:\r{1}", response.Code, response.Content);
+                return new RecoderInfo();
             }
+
+            return results.Results.FirstOrDefault(r => r.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) ??
+                   new RecoderInfo();
         }
 
         public static HttpsClientRequest GetDefaultRequestWithAuthHeaders(string url, string token, RequestType type)
