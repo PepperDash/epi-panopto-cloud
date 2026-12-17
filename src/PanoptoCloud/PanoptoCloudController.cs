@@ -451,7 +451,12 @@ namespace PepperDash.Essentials.Plugins
             var request = GetDefaultRequestWithAuthHeaders(url, _token, RequestType.Put);
             var body = new
             {
-                EndTime = _currentRecordingEndTime.AddMinutes(minutes)
+                // Convert to UTC here, as StartRecording and StopRecording already send UTC.
+                // _currentRecordingEndTime is local time; left local, its conversion to UTC
+                // depends on the processor's time zone handling, which on 4-series has used
+                // the wrong offset, so Extend moved the end time back 45 minutes instead of
+                // forward 15.
+                EndTime = _currentRecordingEndTime.ToUniversalTime().AddMinutes(minutes)
             };
 
             request.ContentString = JsonConvert.SerializeObject(body);
