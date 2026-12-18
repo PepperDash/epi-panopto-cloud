@@ -60,6 +60,15 @@ Place the **\*.cplz** file in the /users/programXX/plugins folder, and restart y
         }
       }
 ```
+
+`clientId` and `clientSecret` are the Panopto API client's OAuth credentials. Keep them out of the config file by giving each an Essentials secret reference, set on the processor with `setsecret`:
+
+```javascript
+          "clientId": { "secret": { "provider": "default", "key": "panoptoClientId" } },
+          "clientSecret": { "secret": { "provider": "default", "key": "panoptoClientSecret" } }
+```
+
+When either is empty or missing, the plugin uses the value stored with the console commands instead: `panoptoclient <deviceKey>:<clientId>` and `panoptosecret <deviceKey>:<clientSecret>`, where `<deviceKey>` is this device's `key`.
 <!-- START Interfaces Implemented -->
 ### Interfaces Implemented
 

@@ -28,6 +28,8 @@ namespace PepperDash.Essentials.Plugins
         private readonly string _url;
         private readonly string _username;
         private readonly string _password;
+        private readonly string _configClientId;
+        private readonly string _configClientSecret;
         /// <summary>
         /// Set once the by-id read has proved it is not available on this server, after which
         /// every poll goes back to searching. See <see cref="GetRecorderById"/>.
@@ -214,6 +216,8 @@ namespace PepperDash.Essentials.Plugins
             _url = props.Url;
             _username = props.Username;
             _password = props.Password;
+            _configClientId = props.ClientId;
+            _configClientSecret = props.ClientSecret;
 
             _oauthTimer = new CTimer(o => _token = String.Empty, Timeout.Infinite);
 
@@ -381,14 +385,14 @@ namespace PepperDash.Essentials.Plugins
             try
             {
                 string clientId;
-                if (!Utils.TryGetValueFromSecureStorage(Key + "-" + "ClientId", out clientId))
+                if (!TryGetClientCredential(_configClientId, "ClientId", out clientId))
                 {
                     ReportTokenProblem("Client Id not set");
                     return false;
                 }
 
                 string clientSecret;
-                if (!Utils.TryGetValueFromSecureStorage(Key + "-" + "ClientSecret", out clientSecret))
+                if (!TryGetClientCredential(_configClientSecret, "ClientSecret", out clientSecret))
                 {
                     ReportTokenProblem("Client Secret not set");
                     return false;
@@ -411,6 +415,27 @@ namespace PepperDash.Essentials.Plugins
                 ReportTokenProblem("Error getting the token: " + ex.Message);
                 return false;
             }
+        }
+
+        /// <summary>
+        /// The OAuth client id or secret: from config when it has one, otherwise as stored by the
+        /// PANOPTOCLIENT / PANOPTOSECRET console commands.
+        /// </summary>
+        /// <remarks>
+        /// Config comes first so the value can be an Essentials secret reference
+        /// ({"secret": {"provider": "default", "key": ...}}), set with setsecret like any other
+        /// device credential. A missing Essentials secret resolves to an empty string, which falls
+        /// through to the stored value, so a processor set up with the console commands keeps working.
+        /// </remarks>
+        private bool TryGetClientCredential(string configValue, string storageName, out string value)
+        {
+            if (!String.IsNullOrEmpty(configValue))
+            {
+                value = configValue;
+                return true;
+            }
+
+            return Utils.TryGetValueFromSecureStorage(Key + "-" + storageName, out value);
         }
 
         private void ReportTokenProblem(string problem)
